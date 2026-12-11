@@ -107,7 +107,7 @@ if err != nil {
 transport := ssrf.SafeTransport(ssrf.WithProxy(proxy))
 ```
 
-`httpclient.ProxyFunc` checks a proxy URL with the same rules as `CheckProxyURL`, except that it accepts `socks5h://`, which this transport refuses. Use `socks5://` for a SOCKS5 proxy.
+`httpclient.ProxyFunc` checks a proxy URL with the same rules as `CheckProxyURL`, except that it accepts `socks5h://` and a zoned IPv6 address, which this transport refuses. Use `socks5://` for a SOCKS5 proxy.
 
 The transport resolves the destination with its own resolver and checks every address, exactly as on a direct connection. It then connects to the proxy and asks it for a tunnel to a checked IP address, `CONNECT <address>:<port>` for an HTTP or HTTPS proxy and a SOCKS5 request carrying the IPv4 or IPv6 address for a SOCKS5 proxy. The proxy resolves no host outside `WithFixedHosts`. TLS to the destination still runs inside the tunnel and still verifies the destination's host name. A destination the check refuses fails before any byte reaches the proxy. Every proxied connection is a tunnel, plain `http://` destinations included, so the proxy must allow `CONNECT` to every port you allow, not only 443 as Squid's default configuration does.
 
