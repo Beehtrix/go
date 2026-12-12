@@ -47,7 +47,7 @@ func NewCounter(name, help string, unit Unit, opts ...Option) *Counter {
 	o := applyOptions(opts)
 	c := &Counter{name: name, help: help}
 	c.meta.fill(name, help, KindCounter, unit, nil, &o)
-	c.err = firstErr(checkMetricName(name), checkOptionFits(name, &o, false, -1),
+	c.err = firstErr(checkMetricName(name), checkValues(name, KindCounter, nil, &o), checkOptionFits(name, &o, false, -1),
 		checkDeclaration(name, KindCounter, unit, nil, &o))
 	return c
 }
@@ -113,14 +113,32 @@ type series struct {
 // labelKey is a fixed-size struct key for labeled metrics.
 type labelKey [maxLabels]string
 
-// labelKeyFor validates arity and packs label values into a fixed-size key.
-func labelKeyFor(labels, labelVals []string) labelKey {
+// labelKeyFor validates arity and declared values and packs label values
+// into a fixed-size key. It runs before sanitizeLabelKey, so a declared value
+// matches only as the caller wrote it: a repaired invalid value must not pass
+// as the U+FFFD form a list declares.
+func labelKeyFor(labels []string, values [][]string, labelVals []string) labelKey {
 	if len(labelVals) != len(labels) {
 		panic("measure: label arity mismatch")
+	}
+	if outsideDeclared(values, labelVals) {
+		panic("measure: label value outside the label's declared values")
 	}
 	var key labelKey
 	copy(key[:], labelVals)
 	return key
+}
+
+// outsideDeclared reports whether a value in labelVals is missing from its
+// label's declared list. values is aligned with the labels and may be nil or
+// longer than labelVals; a nil entry is an undeclared label.
+func outsideDeclared(values [][]string, labelVals []string) bool {
+	for i, v := range labelVals {
+		if i < len(values) && values[i] != nil && !slices.Contains(values[i], v) {
+			return true
+		}
+	}
+	return false
 }
 
 // LabeledCounter tracks counts per label combination.
@@ -137,8 +155,8 @@ type LabeledCounter struct {
 
 // NewLabeledCounter creates a labeled counter with the given label names,
 // its values in unit. As with NewCounter, the name should end in `_total`
-// per Prometheus convention. [WithSeed] creates label sets at 0.
-// Construction through NewLabeledCounter is mandatory: the zero
+// per Prometheus convention. [WithSeed] and [WithValues] create label sets
+// at 0. Construction through NewLabeledCounter is mandatory: the zero
 // LabeledCounter has a nil series map and panics on the first record. An
 // invalid declaration, including more than 8 labels, is captured into the
 // counter rather than panicking: the counter records nothing and the error
@@ -154,10 +172,10 @@ func NewLabeledCounter(name, help string, unit Unit, labels []string, opts ...Op
 	}
 	lc.name = name
 	lc.meta.fill(name, help, KindCounter, unit, owned, &o)
-	lc.err = firstErr(err, checkOptionFits(name, &o, false, len(owned)),
+	lc.err = firstErr(err, checkValues(name, KindCounter, owned, &o), checkOptionFits(name, &o, false, len(owned)),
 		checkDeclaration(name, KindCounter, unit, owned, &o))
 	if lc.err == nil {
-		for _, set := range o.seeds {
+		for set := range seedSets(lc.meta.values, o.seeds, len(owned)) {
 			lc.Add(0, set...)
 		}
 	}
@@ -179,11 +197,12 @@ func (lc *LabeledCounter) Inc(labelVals ...string) {
 	lc.Add(1, labelVals...)
 }
 
-// Add increments the counter for the given label values by n. Panics if n < 0
-// or on a label-arity mismatch. Each series saturates at math.MaxInt64
-// instead of wrapping negative. A counter carrying a construction error
-// records nothing, with one warning on the first drop (and skips both panics:
-// its label set is not trustworthy enough to judge arity against).
+// Add increments the counter for the given label values by n. Panics if n < 0,
+// on a label-arity mismatch or on a value outside its label's [WithValues]
+// list. Each series saturates at math.MaxInt64 instead of wrapping negative.
+// A counter carrying a construction error records nothing, with one warning
+// on the first drop (and skips every panic: its label set is not trustworthy
+// enough to judge label values against).
 func (lc *LabeledCounter) Add(n int64, labelVals ...string) {
 	if lc.err != nil {
 		warnInertOnce(lc.err, &lc.warned)
@@ -192,7 +211,7 @@ func (lc *LabeledCounter) Add(n int64, labelVals ...string) {
 	if n < 0 {
 		panic("measure: LabeledCounter.Add called with negative value")
 	}
-	key := labelKeyFor(lc.labels, labelVals)
+	key := labelKeyFor(lc.labels, lc.meta.values, labelVals)
 	if v, loaded := lc.loadOrStore(lc.vals, &key,
 		func() *atomic.Int64 { a := &atomic.Int64{}; a.Store(n); return a }); loaded {
 		addSaturating(v, n)
@@ -207,7 +226,8 @@ func (lc *LabeledCounter) Reset() {
 }
 
 // Delete removes a single label combination from the counter.
-// It panics if the number of label values does not match the label count.
+// It panics if the number of label values does not match the label count or
+// a value is outside its label's [WithValues] list.
 // Label values are sanitized to valid UTF-8 the same way recording sanitizes
 // them, so Delete called with the original raw values removes the series
 // recording created. A counter carrying a construction error has no series,
@@ -216,7 +236,7 @@ func (lc *LabeledCounter) Delete(labelVals ...string) {
 	if lc.err != nil {
 		return
 	}
-	lc.deleteSeries(lc.vals, lc.labels, labelVals)
+	lc.deleteSeries(lc.vals, lc.labels, lc.meta.values, labelVals)
 }
 
 // loadOrStore returns the entry for key, creating it with makeV under the
@@ -301,8 +321,8 @@ func (s *series) storeNewSeries[V any](m map[labelKey]V, key *labelKey, makeV fu
 // The lookup key is sanitized to valid UTF-8 exactly as recording sanitizes it
 // (sanitizeLabelKey), so Delete called with the original raw values removes
 // the series recording created. Shared by the three labeled Delete methods.
-func (s *series) deleteSeries[V any](m map[labelKey]V, labels, labelVals []string) {
-	key := labelKeyFor(labels, labelVals)
+func (s *series) deleteSeries[V any](m map[labelKey]V, labels []string, values [][]string, labelVals []string) {
+	key := labelKeyFor(labels, values, labelVals)
 	sanitizeLabelKey(&key)
 	s.mu.Lock()
 	delete(m, key)
