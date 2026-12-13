@@ -384,6 +384,69 @@ func TestWrapDestinationEntries(t *testing.T) {
 	})
 }
 
+// TestWrapDestinationOriginFoldsASCII holds Wrap to matching an attempt's
+// scheme and host against an entry's under ASCII case folding only: a scheme
+// or host differing in ASCII case is sent, and a host whose U+0130 or U+212A a
+// Unicode fold reads as "i" or "k" is refused destination_refused, whichever
+// side carries the rune.
+func TestWrapDestinationOriginFoldsASCII(t *testing.T) {
+	for _, c := range []struct {
+		name, entry, u string
+		sent           bool
+	}{
+		{"ascii_case", "https://kiro.test/", "https://KIRO.test/a", true},
+		{"dotted_capital_i_attempt", "https://kiro.test/", "https://k\u0130ro.test/a", false},
+		{"kelvin_attempt", "https://kiro.test/", "https://\u212Airo.test/a", false},
+		{"kelvin_entry", "https://\u212Airo.test/", "https://kiro.test/a", false},
+	} {
+		inBubble(t, c.name, func(t *testing.T) {
+			var s callgate.Set
+			g, b := add(t, &s, newStore(), "user:1", []func(*callgate.Config){func(cfg *callgate.Config) {
+				cfg.Destinations = destinations(c.entry)
+			}})
+			up := &redirector{from: "/never"}
+			client := &http.Client{Transport: g.Wrap(up)}
+			err := b.Call(t.Context(), callgate.Person, func(ctx context.Context) error { return to(ctx, client, http.MethodGet, c.u, "read") })
+			if c.sent {
+				if err != nil {
+					t.Fatalf("an attempt inside the entry: %v", err)
+				}
+				return
+			}
+			refusal(t, err, "destination_refused")
+			if n := len(up.sends()); n != 0 {
+				t.Errorf("the upstream was sent %v, want nothing", up.sends())
+			}
+		})
+	}
+	inBubble(t, "scheme_ascii_case", func(t *testing.T) {
+		var s callgate.Set
+		g, b := add(t, &s, newStore(), "user:1", []func(*callgate.Config){func(cfg *callgate.Config) {
+			cfg.Destinations = destinations("https://kiro.test/")
+		}})
+		up := &redirector{from: "/never"}
+		client := &http.Client{Transport: g.Wrap(up)}
+		if err := b.Call(t.Context(), callgate.Person, func(ctx context.Context) error {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://kiro.test/a", http.NoBody)
+			if err != nil {
+				return err
+			}
+			req.URL.Scheme = "HTTPS"
+			resp, err := client.Do(req)
+			if err != nil {
+				return err
+			}
+			_ = resp.Body.Close()
+			return httpclient.CheckStatus(resp)
+		}); err != nil {
+			t.Fatalf("an attempt whose scheme differs in ASCII case: %v", err)
+		}
+		if n := len(up.sends()); n != 1 {
+			t.Errorf("the upstream was sent %v, want one attempt", up.sends())
+		}
+	})
+}
+
 // TestDestinationsReconfigured holds a call to the Destinations of the
 // Config it was admitted under: a Reconfigure that drops its host while fn
 // runs leaves the call's later attempts sent, and the next call, and an
