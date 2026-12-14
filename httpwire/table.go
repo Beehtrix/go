@@ -21,9 +21,11 @@ type Endpoint struct {
 
 	// Name is "<area>.<verb>", two or more dot-separated segments of lowercase
 	// snake case, unique in the table: the operation id and the generated
-	// client function's name.
+	// client function's name. A reserved verb (list, get, create, save,
+	// delete, start, cancel, stream) binds the row's shape, and any other
+	// verb makes a GET or a POST row.
 	Name string
-	// Method is GET, POST, PUT, PATCH or DELETE; a GET row also answers HEAD.
+	// Method is GET, POST, PUT or DELETE; a GET row also answers HEAD.
 	Method string
 	// Path is relative to the table's Prefix, which New prepends: "/" then
 	// literal segments and whole-segment {name} wildcards. A Path under
@@ -42,9 +44,6 @@ type Endpoint struct {
 	// parameters, on a write with no Request. A row with neither takes no
 	// body: its handler reads an empty one.
 	RequestTypes []string
-	// Result names the read row that returns a Keyed row's result, which a
-	// client reads when it cannot tell whether its write ran.
-	Result string
 	// Adapter names the adapter whose row this is: an adapter library sets it
 	// to its Adapter's Name on each of its rows, and an app's own row leaves
 	// it "". Derive refuses an adapter's row naming another, and a table row
@@ -73,7 +72,8 @@ type Endpoint struct {
 	Events []Event
 	// PersonActions names the row's person-only actions, each in the code
 	// grammar and at most 64 bytes: the whole row's on a PersonOnly row, else
-	// each decided inside the row through RequirePerson.
+	// each decided inside the row through RequirePerson, which a Keyed row
+	// may not do.
 	PersonActions []string
 	// Errors is the row's error union, filled by Derive; a value set by hand
 	// is replaced.
@@ -151,13 +151,27 @@ type Access struct {
 	// request: none on a Public row, at least one on any other.
 	Schemes []string
 	Class   Class
-	// RecentAuth asks a session to have authenticated recently (a step-up).
-	RecentAuth bool
+	// RecentAuth asks a session to have authenticated recently: zero asks
+	// nothing.
+	RecentAuth Recency
 	// PersonOnly refuses every API key whatever its scopes; valid only on a
 	// Session row.
 	PersonOnly bool
 	Passive    bool // not session activity
 }
+
+// Recency is how recently a row asks a session to have authenticated.
+type Recency uint8
+
+// The recency forms.
+const (
+	// RecentStepUp asks a recent step-up of any form, a second-factor code
+	// included.
+	RecentStepUp Recency = iota + 1
+	// RecentFullSignIn asks a recent full sign-in, which a code step-up
+	// never satisfies.
+	RecentFullSignIn
+)
 
 // Class is a row's admission class. The zero Class is refused.
 type Class uint8

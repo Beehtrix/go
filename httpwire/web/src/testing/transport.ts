@@ -15,7 +15,7 @@ export type TransportBody =
 /** The client contract's `EndpointSpec` in JSON form: what a generated function hands the transport. */
 export interface TransportSpec {
   /** The request's method. */
-  readonly method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+  readonly method: "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
   /** Prefix and row path, arguments encoded: a path on the page's origin. */
   readonly path: string;
   /** The row's operationId, also its name in the fixture's `endpoints`. */
@@ -39,7 +39,7 @@ export interface TransportSpec {
   /** The codes of `noEffect` the catalog flags `PreLookup`. */
   readonly preLookup: readonly string[];
   /** A Keyed row's published x-idempotency. */
-  readonly replay?: { readonly windowMs: number; readonly result?: string };
+  readonly replay?: { readonly windowMs: number };
 }
 
 /** The transport's options for one call. */

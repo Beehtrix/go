@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/cplieger/go/sealed"
+	"github.com/cplieger/go/sealed/v2"
 )
 
 // Option configures New. When an option is given twice, the last one wins.
@@ -17,32 +17,20 @@ type options struct {
 	keyRate      KeyLimiter
 	cursorOwner  func(Principal) string
 	hold         func(*http.Request) (release func(), refusal *Error)
-	origins      func() []string
 	floor        *ClientFloor
 	sealer       *sealed.Sealer
 	logger       *slog.Logger
+	idem         IdempotencyOptions
 	schema       []byte
 	reference    []byte
-	idem         IdempotencyOptions
 	keyRateSet   bool
 	schemaSet    bool
 	referenceSet bool
 	sealerSet    bool
-	keyed        bool // the test hook letting New serve Keyed rows
 }
 
 type feedPosition interface {
 	Position(r *http.Request, kinds []string) string
-}
-
-// keyedServed is whether New serves Keyed rows by default: false, since
-// this dev tag ships none; only the package's tests set it.
-var keyedServed bool
-
-// withKeyed lets New serve Keyed rows; httpwiretest's tests reach it
-// through wirelink.
-func withKeyed() Option {
-	return func(o *options) { o.keyed = true }
 }
 
 // WithSchema hands New the table's committed OpenAPI document, which the
@@ -50,15 +38,6 @@ func withKeyed() Option {
 // requires it.
 func WithSchema(doc []byte) Option {
 	return func(o *options) { o.schema, o.schemaSet = doc, true }
-}
-
-// WithOrigins names the origins, each scheme://host[:port], that a write
-// carrying a table cookie scheme's cookie may name in Origin when it has no
-// Sec-Fetch-Site. httpserver.CrossOrigin calls fn from concurrent requests,
-// so a changed answer applies to the next request. Without it, only
-// Sec-Fetch-Site: same-origin admits such a write.
-func WithOrigins(fn func() []string) Option {
-	return func(o *options) { o.origins = fn }
 }
 
 // WithGuard sets the guard that admits each row's principal; nil is none,
@@ -94,7 +73,7 @@ func WithKeyRate(l KeyLimiter) Option {
 // code, the catalog flags it PreLookup and it is held_limit or not one of
 // httpwire's own codes, else as internal_not_run, logged. Otherwise the
 // binder calls a non-nil release once, when it finishes the request.
-// httpwire counts no held requests. New requires it for a Held or Keyed row.
+// httpwire counts no held requests. New requires it for a Held row.
 func WithHold(fn func(r *http.Request) (release func(), refusal *Error)) Option {
 	return func(o *options) { o.hold = fn }
 }

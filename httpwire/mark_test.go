@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
-	"time"
 
+	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpwire"
 )
 
@@ -48,14 +48,16 @@ func TestAFaultAfterTheHandlerAnswersInternalError(t *testing.T) {
 	}
 }
 
-// A Keyed row whose Load panics answers internal_not_run, to the arrival
-// and every waiter on its lookup, and releases the claim, so a resend runs.
+// A Keyed row whose Load panics answers internal_not_run and releases the
+// claim, so a resend runs; an arrival during that lookup answers
+// idempotency_in_flight.
 func TestALookupThatPanicsRunsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := newStoreGate("p")
 		s := newMemStore()
 		var once sync.Once
-		s.setHooks(g.at, func(_ context.Context, key string) {
+		s.setHook(func(ctx context.Context, key string) {
+			g.at(ctx, key)
 			if key == g.key {
 				once.Do(func() { panic("load failed") })
 			}
@@ -69,9 +71,9 @@ func TestALookupThatPanicsRunsNothing(t *testing.T) {
 		synctest.Wait()
 		close(g.open)
 		wg.Wait()
-		for i, rec := range recs {
-			if rec.Code != http.StatusInternalServerError || codeOf(t, rec) != "internal_not_run" {
-				t.Errorf("request %d answered %d %s, want 500 internal_not_run", i, rec.Code, rec.Body)
+		for i, want := range []errcode.Code{"internal_not_run", "idempotency_in_flight"} {
+			if codeOf(t, recs[i]) != want {
+				t.Errorf("request %d answered %d %s, want %s", i, recs[i].Code, recs[i].Body, want)
 			}
 		}
 		if kf.runsOf("jobs.quick") != 0 {
@@ -79,31 +81,6 @@ func TestALookupThatPanicsRunsNothing(t *testing.T) {
 		}
 		if rec := kf.quickJob(testKey("p")); rec.Code != http.StatusOK || kf.runsOf("jobs.quick") != 1 {
 			t.Errorf("the resend answered %d %s after %d runs, want one run", rec.Code, rec.Body, kf.runsOf("jobs.quick"))
-		}
-	})
-}
-
-// A sweep that panics ends, so the next lookup is not left waiting on it.
-func TestASweepThatPanicsEnds(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := &panicStore{memStore: newMemStore()}
-		kf := newKeyed(t, httpwire.IdempotencyOptions{Store: s}, nil)
-		s.sweep = true
-		time.Sleep(2 * time.Hour)
-		if rec := kf.quickJob(testKey("s1")); rec.Code != http.StatusInternalServerError || codeOf(t, rec) != "internal_not_run" {
-			t.Errorf("the request whose sweep panicked answered %d %s, want 500 internal_not_run", rec.Code, rec.Body)
-		}
-		s.sweep = false
-		done := make(chan *httptest.ResponseRecorder, 1)
-		go func() { done <- kf.quickJob(testKey("s2")) }()
-		synctest.Wait()
-		select {
-		case rec := <-done:
-			if rec.Code != http.StatusOK {
-				t.Errorf("the next request answered %d %s, want its run", rec.Code, rec.Body)
-			}
-		default:
-			t.Fatal("the next request waits on a sweep that panicked")
 		}
 	})
 }
@@ -125,19 +102,12 @@ func TestAConfirmThatPanicsAnswersOutcomeUnknown(t *testing.T) {
 // panicStore panics in the calls it names.
 type panicStore struct {
 	*memStore
-	sweep, confirm bool
+	confirm bool
 }
 
-func (s *panicStore) Sweep(ctx context.Context, now time.Time) error {
-	if s.sweep {
-		panic("sweep failed")
-	}
-	return s.memStore.Sweep(ctx, now)
-}
-
-func (s *panicStore) Confirm(ctx context.Context, k httpwire.IdempotencyKey, a httpwire.KeptAnswer, insert bool, now time.Time) (httpwire.KeptAnswer, bool, error) {
+func (s *panicStore) Confirm(ctx context.Context, k httpwire.IdempotencyKey, a httpwire.KeptAnswer, insert bool) (httpwire.KeptAnswer, bool, error) {
 	if s.confirm {
 		panic("confirm failed")
 	}
-	return s.memStore.Confirm(ctx, k, a, insert, now)
+	return s.memStore.Confirm(ctx, k, a, insert)
 }

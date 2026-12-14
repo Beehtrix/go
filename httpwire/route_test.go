@@ -15,7 +15,7 @@ func TestRoutingAnswersMethodNotAllowedWithAllow(t *testing.T) {
 	for name, tc := range map[string]struct{ method, path, allow string }{
 		"a read path":                    {http.MethodPost, "/api/jobs/abc", "GET, HEAD"},
 		"a path with a read and a write": {http.MethodDelete, "/api/jobs", "GET, HEAD, POST"},
-		"a write path":                   {http.MethodGet, "/api/settings", "PATCH"},
+		"a write path":                   {http.MethodGet, "/api/settings", "PUT"},
 		"an OPTIONS request":             {http.MethodOptions, "/api/jobs", "GET, HEAD, POST"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -156,7 +156,7 @@ func TestRoutingSetsTheRowPatternOnTheCallersRequest(t *testing.T) {
 	for name, tc := range map[string]struct{ method, path, want string }{
 		"a read row":                           {http.MethodGet, "/api/jobs/abc", "GET /api/jobs/{id}"},
 		"a HEAD to a read row":                 {http.MethodHead, "/api/jobs/abc", "GET /api/jobs/{id}"},
-		"a write row":                          {http.MethodPatch, "/api/settings", "PATCH /api/settings"},
+		"a write row":                          {http.MethodPut, "/api/settings", "PUT /api/settings"},
 		"a row that aborts":                    {http.MethodPost, "/api/archive", "POST /api/archive"},
 		"a path no row has":                    {http.MethodGet, "/api/nothing", ""},
 		"a method no row has":                  {http.MethodDelete, "/api/settings", ""},

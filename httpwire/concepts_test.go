@@ -112,7 +112,7 @@ func TestConcepts(t *testing.T) {
 		},
 		"a bytes body": {
 			row: &httpwire.Endpoint{
-				Name: "files.put", Method: http.MethodPut, Path: "/files/{id}", Summary: "Store a file", Description: "Stores a file.",
+				Name: "files.upload", Method: http.MethodPost, Path: "/files/{id}", Summary: "Store a file", Description: "Stores a file.",
 				Params: reflect.TypeFor[transportID](), RequestTypes: []string{"image/png"}, Access: public,
 			},
 			want: with("bodies"),
@@ -122,7 +122,7 @@ func TestConcepts(t *testing.T) {
 		"a Keyed row": {
 			schemes: []httpwire.Scheme{keyScheme},
 			row: &httpwire.Endpoint{
-				Name: "jobs.start", Method: http.MethodPost, Path: "/jobs", Summary: "Start a job", Description: "Starts a job.",
+				Name: "jobs.launch", Method: http.MethodPost, Path: "/jobs", Summary: "Launch a job", Description: "Launches a job.",
 				Request: reflect.TypeFor[startRequest](), Response: reflect.TypeFor[job](), Status: http.StatusAccepted, Access: key, Keyed: true,
 			},
 			want: with("bodies", "idempotency"),
@@ -130,7 +130,7 @@ func TestConcepts(t *testing.T) {
 		"an IfMatch row": {
 			schemes: []httpwire.Scheme{keyScheme},
 			row: &httpwire.Endpoint{
-				Name: "settings.save", Method: http.MethodPatch, Path: "/settings", Summary: "Save settings", Description: "Saves the settings.",
+				Name: "settings.save", Method: http.MethodPut, Path: "/settings", Summary: "Save settings", Description: "Saves the settings.",
 				Request: reflect.TypeFor[otherBody](), Access: key, IfMatch: true,
 			},
 			want: with("bodies", "if-match"),

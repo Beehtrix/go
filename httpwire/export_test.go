@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/sealed/v2"
 )
 
 // CatalogCodes answers every code c holds, sorted.
@@ -42,13 +43,6 @@ func ParseIdempotencyKey(v string) (string, bool) {
 	return key, e == nil
 }
 
-// The package's tests build Keyed rows, which this dev tag refuses.
-func init() { keyedServed = true }
-
-// RefuseKeyed is the option for a build whose Keyed rows New refuses, as
-// it does an app's.
-func RefuseKeyed() Option { return func(o *options) { o.keyed = false } }
-
 // CheckBodyAs answers the refusals the binder's typed stage finds in body
 // for a request of type t.
 func CheckBodyAs(t reflect.Type, body []byte) []errcode.Field {
@@ -73,3 +67,10 @@ func DecodeBodyAs(t reflect.Type, body []byte) (any, []errcode.Field) {
 	v, refused, _ := decodeAs(t, body, false)
 	return v, refused
 }
+
+// SetKeyedCaps sets a's caps on Keyed requests in flight, per credential
+// and overall, before a serves.
+func SetKeyedCaps(a *API, perCred, all int) { a.idem.perCred, a.idem.all = perCred, all }
+
+// SealerOf answers the sealer a's cursors and handles are sealed under.
+func SealerOf(a *API) *sealed.Sealer { return a.sealer }

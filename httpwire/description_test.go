@@ -123,8 +123,8 @@ func TestDescriptionLinks(t *testing.T) {
 	kf.api = keyed
 	first := kf.do(http.MethodPost, "/api/users", `{"name":"ada"}`, testKey("one"))
 	replay := kf.do(http.MethodPost, "/api/users", `{"name":"ada"}`, testKey("one"))
-	if got := kf.outcomes(); len(got) != 1 || got[0].Outcome != httpwire.OutcomeReplayed {
-		t.Fatalf("observer saw %+v, want one replay", got)
+	if got := kf.runsOf("users.register"); got != 1 {
+		t.Fatalf("users.register ran %d times, want once and a replay", got)
 	}
 	for name, rec := range map[string]*httptest.ResponseRecorder{"first": first, "replay": replay} {
 		if got := rec.Header().Values("Link"); rec.Code != http.StatusCreated || !slices.Equal(got, []string{descLink}) {

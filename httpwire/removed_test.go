@@ -12,7 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpwire"
 )
 
@@ -373,6 +375,212 @@ func TestHttpwireFieldErrorIsGone(t *testing.T) {
 		"FieldError", "FieldRange", "RangeUnit", "RangeUnit.Values", "RangeValue", "RangeCharacters", "RangeBytes", "RangeItems", "OutOfRange",
 		"FieldCodeMalformed", "FieldCodeRequired", "FieldCodeUnknown", "FieldCodeEnum", "FieldCodeUnion", "FieldCodeRange", "FieldCodePattern",
 	} {
+		if path, ok := declared[name]; ok {
+			t.Errorf("%s: %s is still declared", path, name)
+		}
+	}
+}
+
+// The store answers two calls and judges each record's Expires by its own
+// clock (replay-record "The store"), so its hold, sweep and mark calls,
+// the holder and credential sums, the binder's clock and the tombstone
+// grace are left to call, and a record carries its credential's digest.
+func TestTheTwoMethodStore(t *testing.T) {
+	st := reflect.TypeFor[httpwire.IdempotencyStore]()
+	var methods []string
+	for m := range st.Methods() {
+		methods = append(methods, m.Name)
+		for in := range m.Type.Ins() {
+			if in == reflect.TypeFor[time.Time]() {
+				t.Errorf("IdempotencyStore.%s still takes a time", m.Name)
+			}
+		}
+	}
+	if !slices.Equal(methods, []string{"Confirm", "Load"}) {
+		t.Errorf("IdempotencyStore has %v, want [Confirm Load]", methods)
+	}
+	declared := packageDecls(t)
+	for _, name := range []string{"HolderSum", "CredentialSum", "SlotGrace", "latest", "keyedRuns.nowLocked", "keyedRuns.now", "keyedRuns.dropHolds", "sweepEvery"} {
+		if path, ok := declared[name]; ok {
+			t.Errorf("%s: %s is still declared", path, name)
+		}
+	}
+	if f, ok := reflect.TypeFor[httpwire.KeptAnswer]().FieldByName("Credential"); !ok || f.Type != reflect.TypeFor[[32]byte]() {
+		t.Error("KeptAnswer has no Credential [32]byte")
+	}
+	var fields []string
+	for f := range reflect.TypeFor[httpwire.IdempotencyKey]().Fields() {
+		fields = append(fields, f.Name)
+	}
+	if !slices.Equal(fields, []string{"Row", "Key"}) {
+		t.Errorf("IdempotencyKey has %v, want [Row Key]", fields)
+	}
+}
+
+// One claim per (row, key) and a count per request leave no hold, join,
+// wait on a lookup or reserve of lookup-only claims, and the per-credential
+// count is a constant (replay-record "Admission and settlement", "The kept
+// answer"), so nothing publishes how a concurrent duplicate is met.
+func TestOneClaimPerKey(t *testing.T) {
+	declared := packageDecls(t)
+	for _, name := range []string{"OutcomeJoined", "API.join", "API.held", "API.heldRecord", "claimState", "claimHeld", "claimJoin", "claimWait", "spareCred", "spareAll", "keyedRuns.publish", "keyedRuns.endLookup"} {
+		if path, ok := declared[name]; ok {
+			t.Errorf("%s: %s is still declared", path, name)
+		}
+	}
+	for typ, field := range map[reflect.Type]string{
+		reflect.TypeFor[httpwire.IdempotencyOptions](): "MaxPerCredential",
+		reflect.TypeFor[httpwire.IdempotencyPolicy]():  "Concurrent",
+	} {
+		if _, ok := typ.FieldByName(field); ok {
+			t.Errorf("%s still has %s", typ, field)
+		}
+	}
+}
+
+// Lookup and settlement check a record against nothing but its credential
+// and fingerprint (replay-record "Admission and settlement"), so no record
+// is stale or expired at replay and no record is marked Unconfirmed.
+func TestNoRecordCrossChecks(t *testing.T) {
+	declared := packageDecls(t)
+	for _, name := range []string{"API.staleRefusal", "keyedRuns.logOnce", "codeRecordStale", "codeRecordExpired"} {
+		if path, ok := declared[name]; ok {
+			t.Errorf("%s: %s is still declared", path, name)
+		}
+	}
+	if _, ok := reflect.TypeFor[httpwire.KeptAnswer]().FieldByName("Unconfirmed"); ok {
+		t.Error("KeptAnswer still has Unconfirmed")
+	}
+	for _, code := range []errcode.Code{"idempotency_record_stale", "idempotency_record_expired"} {
+		if slices.Contains(httpwire.CatalogCodes(newCatalog(t)), code) {
+			t.Errorf("the catalog still holds %s", code)
+		}
+	}
+}
+
+// Permission is checked at admission only (replay-record "Permission is
+// checked at admission only", SIMP-15), so a record names no scope and no
+// replay-time check is left to call.
+func TestNoPermissionAtReplay(t *testing.T) {
+	declared := packageDecls(t)
+	for _, name := range []string{"ReplayCheck", "SetReplayScope", "RequestScope"} {
+		if path, ok := declared[name]; ok {
+			t.Errorf("%s: %s is still declared", path, name)
+		}
+	}
+	if _, ok := reflect.TypeFor[httpwire.KeptAnswer]().FieldByName("Scope"); ok {
+		t.Error("KeptAnswer still has Scope")
+	}
+}
+
+// The fingerprint hashes the body bytes as received (replay-record "The
+// fingerprint", SIMP-44), so no canonical form of a body is left to write.
+func TestNoCanonicalBody(t *testing.T) {
+	declared := packageDecls(t)
+	for _, name := range []string{"canonicalJSON", "canonicalValue", "canonicalObject", "canonicalString", "canonicalNumber", "addExponent", "addDigits", "subDigits"} {
+		if path, ok := declared[name]; ok {
+			t.Errorf("%s: %s is still declared", path, name)
+		}
+	}
+}
+
+// New keeps no registry of the stores it was given and no observer of
+// replays (SIMP-42, 43; simplify-build-delta "Registry and observer"): a
+// store is any non-nil IdempotencyStore, and an app counts outcomes from
+// its own logs.
+func TestNoStoreRegistryOrObserver(t *testing.T) {
+	declared := packageDecls(t)
+	for _, name := range []string{"boundStores", "bindStore", "IdempotencyOutcome", "IdempotencyEvent", "OutcomeReplayed", "OutcomeReused", "keyedRuns.event"} {
+		if path, ok := declared[name]; ok {
+			t.Errorf("%s: %s is still declared", path, name)
+		}
+	}
+	if _, ok := reflect.TypeFor[httpwire.IdempotencyOptions]().FieldByName("Observer"); ok {
+		t.Error("IdempotencyOptions still has Observer")
+	}
+}
+
+// A Keyed row names no result read, and x-idempotency publishes the row's
+// window only, since its scope and what it keeps are the same on every row
+// (RULINGS addendum 5 Dec 11:3x; simplify-build-delta "Endpoint.Result",
+// "x-idempotency").
+func TestNoResultOrConstantPolicy(t *testing.T) {
+	for _, c := range []struct {
+		typ   reflect.Type
+		field string
+	}{
+		{reflect.TypeFor[httpwire.Endpoint](), "Result"},
+		{reflect.TypeFor[httpwire.IdempotencyPolicy](), "Scope"},
+		{reflect.TypeFor[httpwire.IdempotencyPolicy](), "Kept"},
+		{reflect.TypeFor[httpwire.IdempotencyPolicy](), "Result"},
+	} {
+		if _, ok := c.typ.FieldByName(c.field); ok {
+			t.Errorf("%s still has %s", c.typ, c.field)
+		}
+	}
+}
+
+// New serves Keyed rows now that the engine is the replay record's, so no
+// hook letting a test serve them is left (PLAN K10).
+func TestNoKeyedServingHook(t *testing.T) {
+	for dir, names := range map[string][]string{".": {"keyedServed", "withKeyed"}, "internal/wirelink": {"AllowKeyed"}} {
+		declared := dirDecls(t, dir)
+		for _, name := range names {
+			if path, ok := declared[name]; ok {
+				t.Errorf("%s: %s is still declared", path, name)
+			}
+		}
+	}
+}
+
+// Derive decides whether a zero value answers a method from its type alone,
+// so no function calls a method by reflection under a recover (PLAN K10h,
+// go-runtime-owner 9568: a recovered nil dereference is fatal on some
+// Windows hosts).
+func TestNoRecoveredReflectiveCall(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			var recovers, calls bool
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				switch f := c.Fun.(type) {
+				case *ast.Ident:
+					recovers = recovers || f.Name == "recover"
+				case *ast.SelectorExpr:
+					calls = calls || f.Sel.Name == "Call" || f.Sel.Name == "CallSlice"
+				}
+				return true
+			})
+			if recovers && calls {
+				t.Errorf("%s: %s calls a method by reflection under a recover", path, fn.Name.Name)
+			}
+		}
+	}
+}
+
+// httpserver's gates are the one cross-origin check, so httpwire keeps no
+// origin list and mounts no check of its own.
+func TestOwnCrossOriginCheckIsGone(t *testing.T) {
+	declared := packageDecls(t)
+	for _, name := range []string{"WithOrigins", "mountsCrossOrigin", "credentialCookies"} {
 		if path, ok := declared[name]; ok {
 			t.Errorf("%s: %s is still declared", path, name)
 		}

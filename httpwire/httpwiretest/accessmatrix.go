@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/httpwire/internal/wirelink"
 )
@@ -22,9 +23,10 @@ type CredentialKind uint8
 const (
 	None          CredentialKind = iota + 1 // no credential
 	Session                                 // a session past its recent-authentication window
-	SessionRecent                           // a session authenticated recently
+	SessionRecent                           // a session that signed in in full recently
 	Key                                     // a valid API key
 	KeyInvalid                              // a revoked or expired key
+	SessionStepUp                           // a session that stepped up recently by a code only
 )
 
 // Credential is one principal AccessMatrix serves every row as.
@@ -37,13 +39,6 @@ type Credential struct {
 	Scopes []string
 	Kind   CredentialKind
 }
-
-// httpwire's own codes, which the binder answers after a guard admits.
-const (
-	codeNotRun          errcode.Code = "internal_not_run"
-	codeInternal        errcode.Code = "internal_error"
-	codeAccountMismatch errcode.Code = "account_mismatch"
-)
 
 // Expect answers the code guard refuses c with on row, or "" where the
 // guard admits c. It gets the derived row, its Access and PersonActions
@@ -59,9 +54,10 @@ type Expect func(row *httpwire.Endpoint, c Credential) errcode.Code
 // per credential over HTTPS. It fails t, naming the row and the credential,
 // wherever the answer is not the code expect gives for the row,
 // or the guard does not admit the credential's principal where expect
-// admits it, or the binder then refuses that principal. Each write carries
-// Sec-Fetch-Site: same-origin, so a cookie scheme's cross-origin check
-// passes and the guard answers. A table New refuses fails t at once.
+// admits it, or the binder then refuses that principal. Each request is
+// marked as passed by httpserver's gate (httpserver.WithTestAuthority), so
+// a cookie or mutual-TLS table's write reaches the guard. A table New
+// refuses fails t at once.
 func AccessMatrix(t testing.TB, table *httpwire.Table, guard httpwire.Guard, creds []Credential, expect Expect, opts ...httpwire.Option) {
 	t.Helper()
 	switch {
@@ -76,7 +72,7 @@ func AccessMatrix(t testing.TB, table *httpwire.Table, guard httpwire.Guard, cre
 		return
 	}
 	for _, c := range creds {
-		if c.Apply == nil || c.Kind < None || c.Kind > KeyInvalid {
+		if c.Apply == nil || c.Kind < None || c.Kind > SessionStepUp {
 			t.Fatalf("httpwiretest: AccessMatrix: credential %q has no Apply or no Kind", c.Name)
 			return
 		}
@@ -209,7 +205,7 @@ func (m *matrix) cell(ep *httpwire.Endpoint, c Credential) {
 		m.ranAs(at, ep, c, rec)
 		return
 	}
-	if binderOnly(want) {
+	if wirelink.BinderOnly(want) {
 		m.t.Errorf("%s: Expect gives %s, which only the binder answers", at, want)
 		return
 	}
@@ -229,30 +225,21 @@ func (m *matrix) cell(ep *httpwire.Endpoint, c Credential) {
 	}
 }
 
-// request is the request cell serves ep with as c: a browser on the app's
-// own origin sends Sec-Fetch-Site with every write, so the cross-origin
-// check passes and the guard answers, and a session's write names its
-// account.
+// request is the request cell serves ep with as c: marked as passed by
+// httpserver's gate, so a write of a cookie or mutual-TLS table reaches
+// the guard, and a session's write names its account.
 func (m *matrix) request(ep *httpwire.Endpoint, c Credential) *http.Request {
 	path := wildcard.ReplaceAllString(wirelink.FullPath(m.prefix, ep), "x")
-	r := c.Apply(httptest.NewRequestWithContext(m.t.Context(), ep.Method, "https://example.com"+path, nil))
-	if ep.Method != http.MethodGet {
-		r.Header.Set("Sec-Fetch-Site", "same-origin")
-	}
+	r := c.Apply(httptest.NewRequestWithContext(httpserver.WithTestAuthority(m.t.Context(), "example.com"), ep.Method, "https://example.com"+path, nil))
 	m.accountExpect(ep, c, r)
 	return r
-}
-
-// binderOnly reports whether only the binder answers code, never a guard.
-func binderOnly(code errcode.Code) bool {
-	return code == codeNotRun || code == codeInternal || code == codeAccountMismatch
 }
 
 // accountExpect sets the Account-Expect a client sends with a session's
 // write: the account its screen was built for.
 func (m *matrix) accountExpect(ep *httpwire.Endpoint, c Credential, r *http.Request) {
 	write := ep.Method != http.MethodGet
-	if !write || c.Kind != Session && c.Kind != SessionRecent || r.Header.Get("Account-Expect") != "" {
+	if !write || c.Kind != Session && c.Kind != SessionStepUp && c.Kind != SessionRecent || r.Header.Get("Account-Expect") != "" {
 		return
 	}
 	if p, ok := admitted(m.guard, ep, r); ok && p.Kind() == httpwire.ShapeSession {
@@ -268,9 +255,9 @@ func (m *matrix) ranAs(at string, ep *httpwire.Endpoint, c Credential, rec *http
 		m.t.Errorf("%s answered %d %s, want the row to run", at, rec.Code, answerCode(rec))
 	case m.ran == nil || m.ran.row != ep.Name:
 		m.t.Errorf("%s was not served: the guard answered %d without running the row", at, rec.Code)
-	case answerCode(rec) == codeNotRun:
+	case answerCode(rec) == httpwire.CodeInternalNotRun:
 		m.t.Errorf("%s: the binder answered internal_not_run to a request the guard admitted: a principal or scheme the row does not admit, or a code off Guard.Codes", at)
-	case answerCode(rec) == codeAccountMismatch:
+	case answerCode(rec) == httpwire.CodeAccountMismatch:
 		// The binder refused the admitted principal; a refusal of the
 		// matrix's own bodiless request is not the guard's.
 		m.t.Errorf("%s answered %d %s after the guard admitted it, want the row to run", at, rec.Code, answerCode(rec))

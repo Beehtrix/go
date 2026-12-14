@@ -121,7 +121,7 @@
     "/api/jobs": {
       "get": {
         "description": "Lists the jobs.",
-        "operationId": "jobs.list",
+        "operationId": "jobs.all",
         "parameters": [
           {
             "in": "query",
@@ -205,11 +205,7 @@
         ],
         "summary": "Start a job",
         "x-idempotency": {
-          "concurrent": "join",
-          "kept": "success_and_refusals",
-          "scope": "credential,operation",
-          "window_s": 86400,
-          "result": "jobs.list"
+          "window_s": 86400
         }
       }
     },
@@ -249,7 +245,7 @@
       }
     },
     "/api/settings": {
-      "patch": {
+      "put": {
         "description": "Saves the sign-in methods.",
         "operationId": "settings.save",
         "parameters": [

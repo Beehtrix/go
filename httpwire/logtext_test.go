@@ -67,7 +67,7 @@ func TestBinderLogsNoErrorText(t *testing.T) {
 		}, []string{"ERROR", "row=jobs.quick", "panic_type=*errors.errorString"}},
 		"a store's panicking lookup": {func(t *testing.T) []string {
 			s := newMemStore()
-			s.setHooks(func(context.Context, string) { panic(secret) }, nil)
+			s.setHook(func(context.Context, string) { panic(secret) })
 			kf := newKeyed(t, httpwire.IdempotencyOptions{Store: s}, nil)
 			rec := kf.quickJob(testKey("s"))
 			return append(kf.log.all(), "response "+rec.Body.String())
@@ -120,9 +120,9 @@ func TestBinderLogsNoErrorText(t *testing.T) {
 			pc.action = "secret_retarget"
 			answer(pc.api, request(http.MethodPost, "/api/settings", "", "Principal", "nobody"))
 			return sink.all()
-		}, []string{"ERROR", "row=settings.save", "error_type=*errors.errorString"}},
+		}, []string{"ERROR", "row=settings.change", "error_type=*errors.errorString"}},
 		"a store's failed lookup": {func(t *testing.T) []string {
-			kf := newKeyed(t, httpwire.IdempotencyOptions{Store: &faultStore{memStore: newMemStore(), holder: secret}}, nil)
+			kf := newKeyed(t, httpwire.IdempotencyOptions{Store: &faultStore{memStore: newMemStore(), load: secret}}, nil)
 			kf.quickJob(testKey("l"))
 			return kf.log.all()
 		}, []string{"ERROR", "row=jobs.quick", "error_type=*errors.errorString"}},
@@ -131,18 +131,6 @@ func TestBinderLogsNoErrorText(t *testing.T) {
 			kf.quickJob(testKey("c"))
 			return kf.log.all()
 		}, []string{"ERROR", "row=jobs.quick", "error_type=*errors.errorString"}},
-		"a store's failed Load of a held key": {func(t *testing.T) []string {
-			s := &faultStore{memStore: newMemStore(), confirm: errors.New("disk full")}
-			kf := newKeyed(t, httpwire.IdempotencyOptions{Store: s}, nil)
-			kf.quickJob(testKey("h"))
-			s.load = secret
-			kf.quickJob(testKey("h"))
-			return kf.log.all()
-		}, []string{"ERROR", "held key", "error_type=*errors.errorString"}},
-		"a store's failed sweep": {func(t *testing.T) []string {
-			kf := newKeyed(t, httpwire.IdempotencyOptions{Store: &faultStore{memStore: newMemStore(), sweep: secret}}, nil)
-			return kf.log.all()
-		}, []string{"ERROR", "could not sweep", "error_type=*errors.errorString"}},
 		"a detail that does not encode": {func(t *testing.T) []string {
 			c := newCatalog(t, map[errcode.Code]httpwire.Spec{
 				"arr_leaky": {Status: http.StatusConflict, Remediation: "Retry.", Detail: reflect.TypeFor[leakyDetail]()},
@@ -151,7 +139,7 @@ func TestBinderLogsNoErrorText(t *testing.T) {
 			prev := slog.Default()
 			slog.SetDefault(slog.New(sink))
 			t.Cleanup(func() { slog.SetDefault(prev) })
-			c.WriteError(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), &httpwire.Error{Code: "arr_leaky", Message: "x", Detail: leakyDetail{}})
+			c.WriteError(httptest.NewRecorder(), gatedRequest(http.MethodGet, "/", nil), &httpwire.Error{Code: "arr_leaky", Message: "x", Detail: leakyDetail{}})
 			return sink.all()
 		}, []string{"ERROR", "code=arr_leaky", "*json.MarshalerError"}},
 		"a body that does not decode": {func(t *testing.T) []string {
@@ -201,7 +189,7 @@ func catalogLines(t *testing.T, c *httpwire.Catalog, e *httpwire.Error) []string
 	slog.SetDefault(slog.New(sink))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	rec := httptest.NewRecorder()
-	c.WriteError(rec, httptest.NewRequest(http.MethodGet, "/", nil), e)
+	c.WriteError(rec, gatedRequest(http.MethodGet, "/", nil), e)
 	return append(sink.all(), "response "+rec.Body.String())
 }
 

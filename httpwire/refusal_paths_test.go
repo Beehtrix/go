@@ -52,7 +52,7 @@ func drivePrincipal(r *http.Request) httpwire.Principal {
 }
 
 // reasonOf is the reason a scripted refusal carries, from its row's set.
-var reasonOf = map[errcode.Code]string{"job_busy": "running", "auth_bad_request": "name"}
+var reasonOf = map[errcode.Code]string{"job_running": "running", "auth_bad_request": "name"}
 
 // driveFixture serves fixtureTable with every collaborator scripted.
 type driveFixture struct {
@@ -134,7 +134,7 @@ func newDriveWith(t *testing.T, edit func(tb *httpwire.Table)) *driveFixture {
 	f.catalog = c.tb.Catalog
 	archivePublic := row(c.tb, "archive.export").Access.Class == httpwire.Public
 	big := strings.Repeat("x", 2<<10)
-	c.binds["jobs.list"] = httpwire.Bind("jobs.list", func(ctx context.Context, _ httpwire.Call[noP, jobQuery, noB, noH]) ([]job, error) {
+	c.binds["jobs.all"] = httpwire.Bind("jobs.all", func(ctx context.Context, _ httpwire.Call[noP, jobQuery, noB, noH]) ([]job, error) {
 		return []job{}, f.handlerError(answerOf(ctx))
 	})
 	c.binds["jobs.get"] = httpwire.Bind("jobs.get", func(ctx context.Context, _ httpwire.Call[jobParams, noQ, noB, noH]) (job, error) {
@@ -206,10 +206,11 @@ func newDriveWith(t *testing.T, edit func(tb *httpwire.Table)) *driveFixture {
 		Message: func(v string) string { return "install a client newer than " + v },
 	})
 	f.store = newMemStore()
-	c.opts["idempotency"] = httpwire.WithIdempotency(httpwire.IdempotencyOptions{Store: f.store, MaxPerCredential: 1, MaxAnswer: 1 << 10})
+	c.opts["idempotency"] = httpwire.WithIdempotency(httpwire.IdempotencyOptions{Store: f.store, MaxAnswer: 1 << 10})
 	f.log = &logSink{}
 	c.opts["logger"] = httpwire.WithLogger(slog.New(f.log))
 	api := c.mustBuild(t)
+	httpwire.SetKeyedCaps(api, 1, 10_000)
 	f.api = api
 	return f
 }
@@ -237,10 +238,10 @@ type rowTarget struct {
 }
 
 var driveTargets = map[string]rowTarget{
-	"jobs.list":      {http.MethodGet, "/api/jobs", "", nil},
+	"jobs.all":       {http.MethodGet, "/api/jobs", "", nil},
 	"jobs.get":       {http.MethodGet, "/api/jobs/a", "", nil},
 	"jobs.start":     {http.MethodPost, "/api/jobs", `{"kind":"a"}`, []string{"Idempotency-Key", testKey("k")}},
-	"settings.save":  {http.MethodPatch, "/api/settings", `{"name":"x"}`, []string{"If-Match", fixtureIfMatch}},
+	"settings.save":  {http.MethodPut, "/api/settings", `{"name":"x"}`, []string{"If-Match", fixtureIfMatch}},
 	"archive.export": {http.MethodPost, "/api/archive", "", nil},
 	"events.wait":    {http.MethodGet, "/api/events/wait", "", nil},
 	"live.stream":    {http.MethodGet, "/api/stream", "", nil},
@@ -252,12 +253,17 @@ var driveTargets = map[string]rowTarget{
 var notDriven = map[string]map[errcode.Code]string{
 	"*": {"host_not_allowed": "httpserver's host check answers it in front of the API"},
 	"jobs.start": {
-		"internal_error": "a Keyed row settles every fault after its handler ran as outcome_unknown; the code is every row's",
+		"internal_error":       "a Keyed row settles every fault after its handler ran as outcome_unknown; the code is every row's",
+		"cross_origin_refused": gateAnswers,
 	},
+	"settings.save":  {"cross_origin_refused": gateAnswers},
+	"archive.export": {"cross_origin_refused": gateAnswers},
 	"auth.sso": {
 		"internal_error": "a Public Redirect row's handler writes its own answer and no credential is read; the code is every row's",
 	},
 }
+
+const gateAnswers = "httpserver's gate answers it in front of the API"
 
 // drove records the codes each row answered.
 type drove struct {
@@ -377,7 +383,7 @@ func driveEveryRow(d *drove, ep httpwire.Endpoint) {
 		d.send(ep.Name, "wire_mismatch", header("Wire-Version", "other"))
 	}
 	if write {
-		d.send(ep.Name, "cross_origin_refused", header("Cookie", "sid=s1", "Sec-Fetch-Site", "cross-site"))
+		d.send(ep.Name, "internal_not_run", header("Ungated", "1"))
 	}
 	for _, code := range guardCodes(ep.Access) {
 		d.send(ep.Name, code, header(hGuard, string(code)))
@@ -396,12 +402,12 @@ func driveEveryRow(d *drove, ep httpwire.Endpoint) {
 
 // driveRowFeatures draws the codes each row's own features bring.
 func driveRowFeatures(d *drove) {
-	d.send("jobs.list", "internal_error", header(hHandler, "stray"))
+	d.send("jobs.all", "internal_error", header(hHandler, "stray"))
 	d.send("settings.save", "internal_error", header(hHandler, "stray"))
 	d.send("events.wait", "internal_error", header(hHandler, "stray"))
 	d.send("archive.export", "internal_error", header(hHandler, "panic"))
 	d.send("live.stream", "internal_error", header(hHandler, "panic"))
-	d.send("jobs.list", "bad_query", func(tg *rowTarget) { tg.path += "?state=" + strings.Repeat("s", 17) })
+	d.send("jobs.all", "bad_query", func(tg *rowTarget) { tg.path += "?state=" + strings.Repeat("s", 17) })
 	d.send("jobs.get", "invalid_path", func(tg *rowTarget) { tg.path = "/api/jobs/" + strings.Repeat("i", 65) })
 	d.send("jobs.get", "not_found", func(tg *rowTarget) { tg.path = "/api/jobs/%2E%2E" })
 	d.send("jobs.get", "job_missing", header(hHandler, "ErrJobMissing"))
@@ -430,8 +436,9 @@ func driveRowFeatures(d *drove) {
 	driveKeyed(d)
 }
 
-// driveKeyed draws a Keyed write's codes; a credential runs one request at
-// a time and the store keeps at most 1 KiB of an answer.
+// driveKeyed draws a Keyed write's codes; a credential has one Keyed
+// request in flight at a time and the store keeps at most 1 KiB of an
+// answer.
 func driveKeyed(d *drove) {
 	const row = "jobs.start"
 	d.send(row, "unsupported_media_type", func(tg *rowTarget) {
@@ -440,8 +447,8 @@ func driveKeyed(d *drove) {
 	d.send(row, "bad_body", func(tg *rowTarget) { tg.body = `{` })
 	d.send(row, "invalid_body", func(tg *rowTarget) { tg.body = `{"kind":1}` })
 	d.send(row, "body_too_large", func(tg *rowTarget) { tg.body = `{"kind":"` + strings.Repeat("k", 64<<10) + `"}` })
-	d.send(row, "job_busy", func(tg *rowTarget) {
-		tg.header = []string{"Idempotency-Key", testKey("busy"), hHandler, "job_busy", hCred, "s:busy"}
+	d.send(row, "job_running", func(tg *rowTarget) {
+		tg.header = []string{"Idempotency-Key", testKey("busy"), hHandler, "job_running", hCred, "s:busy"}
 	})
 	d.send(row, "idempotency_key_required", func(tg *rowTarget) { tg.header = nil })
 	d.send(row, "idempotency_key_invalid", func(tg *rowTarget) { tg.header = []string{"Idempotency-Key", "k"} })
@@ -452,33 +459,31 @@ func driveKeyed(d *drove) {
 	})
 
 	seeded := func(key string, a httpwire.KeptAnswer) func(*rowTarget) {
-		d.f.store.put(httpwire.IdempotencyKey{Credential: "s:seeded", Row: row, Key: strings.Trim(testKey(key), `"`)}, a)
+		d.f.store.put(httpwire.IdempotencyKey{Row: row, Key: strings.Trim(testKey(key), `"`)}, a)
 		return func(tg *rowTarget) { tg.header = []string{"Idempotency-Key", testKey(key), hCred, "s:seeded"} }
 	}
-	d.send(row, "idempotency_record_expired", seeded("expired", httpwire.KeptAnswer{Status: http.StatusAccepted, Expires: time.Now().Add(-time.Second)}))
-	d.send(row, "idempotency_record_stale", seeded("stale", httpwire.KeptAnswer{Unconfirmed: true, Expires: time.Now().Add(time.Hour)}))
-	seeded("other", httpwire.KeptAnswer{Status: http.StatusAccepted, Expires: time.Now().Add(time.Hour)})
+	seeded("other", httpwire.KeptAnswer{Status: http.StatusAccepted, Expires: time.Now().Add(time.Hour), Credential: sessionSum("s:seeded")})
 	d.send(row, "idempotency_credential_changed", func(tg *rowTarget) {
 		tg.header = []string{"Idempotency-Key", testKey("other"), hCred, "s:another"}
 	})
 
 	down := strings.Trim(testKey("down"), `"`)
-	d.f.store.setHooks(func(ctx context.Context, key string) {
+	d.f.store.setHook(func(ctx context.Context, key string) {
 		if key == down {
 			<-ctx.Done()
 		}
-	}, nil)
+	})
 	d.send(row, "store_unavailable", func(tg *rowTarget) {
 		tg.header = []string{"Idempotency-Key", testKey("down"), hCred, "s:down"}
 	})
-	d.f.store.setHooks(nil, nil)
+	d.f.store.setHook(nil)
 
 	big := func(tg *rowTarget) {
 		tg.body, tg.header = `{"kind":"big"}`, []string{"Idempotency-Key", testKey("b"), hCred, "s:big"}
 	}
 	d.send(row, "internal_not_run", big)
 	d.send(row, "outcome_unknown", func(tg *rowTarget) {
-		tg.header = []string{"Idempotency-Key", testKey("lib"), hHandler, "store_unavailable", hCred, "s:lib"}
+		tg.header = []string{"Idempotency-Key", testKey("lib"), hHandler, "idempotency_in_flight", hCred, "s:lib"}
 	})
 
 	answer(d.f, request(http.MethodPost, "/api/jobs", `{"kind":"a"}`, "Idempotency-Key", testKey("k"), hKey, "key-1", hCred, "k:1"))
@@ -488,12 +493,10 @@ func driveKeyed(d *drove) {
 	done := make(chan *httptest.ResponseRecorder)
 	go func() { done <- answer(d.f, claim) }()
 	synctest.Wait()
-	wait := func(extra ...string) func(*rowTarget) {
-		return func(tg *rowTarget) {
-			tg.header = append([]string{"Idempotency-Key", testKey("w"), hCred, "s:wait", hHandler, "block"}, extra...)
-		}
-	}
-	d.send(row, "idempotency_in_flight", wait())
+	// s:wait is at its cap of one, so another credential meets the claim.
+	d.send(row, "idempotency_in_flight", func(tg *rowTarget) {
+		tg.header = []string{"Idempotency-Key", testKey("w"), hCred, "s:inflight", hHandler, "block"}
+	})
 	d.send(row, "idempotency_store_full", func(tg *rowTarget) { tg.header = []string{"Idempotency-Key", testKey("2"), hCred, "s:wait"} })
 	close(d.f.release)
 	if rec := <-done; rec.Code != http.StatusAccepted {

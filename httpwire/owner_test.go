@@ -102,7 +102,8 @@ var (
 // and answers its Answer's Error, built from the matched error and the
 // time: another code or a nil
 // Answer result answers internal_error, logged with the row, the owner and
-// the entry's code; a nil Answer on a Type entry answers the bare code, never
+// the entry's code, and a detail of another type than the code's answers
+// internal_error, logged with the code; a nil Answer on a Type entry answers the bare code, never
 // the type's own text.
 func TestOwnerCodeType(t *testing.T) {
 	until := time.Now().Add(30 * time.Second)
@@ -127,6 +128,13 @@ func TestOwnerCodeType(t *testing.T) {
 			}}}),
 			err: &incompleteError{}, status: http.StatusInternalServerError, code: "internal_error",
 			log: []string{"ERROR", "another code", "row=jobs.get", "owner=setup", "code=setup_incomplete"},
+		},
+		"an Answer with another detail type": {
+			owner: typedOwner([]httpwire.OwnerCode{{Type: incompleteType, Code: "setup_incomplete", Answer: func(error, time.Time) *httpwire.Error {
+				return &httpwire.Error{Code: "setup_incomplete", Detail: otherDetail{Queue: "q"}}
+			}}}),
+			err: &incompleteError{}, status: http.StatusInternalServerError, code: "internal_error",
+			log: []string{"ERROR", "detail type", "code=setup_incomplete"},
 		},
 		"an Answer returning nil": {
 			owner: typedOwner([]httpwire.OwnerCode{{Type: incompleteType, Code: "setup_incomplete", Answer: func(error, time.Time) *httpwire.Error { return nil }}}),
@@ -180,7 +188,7 @@ func TestTableOwners(t *testing.T) {
 			return &httpwire.Error{Code: code, Detail: incompleteDetail{Missing: err.(*incompleteError).Missing}}
 		}}})
 	}
-	rowOwn := typedOwner([]httpwire.OwnerCode{{Type: incompleteType, Code: "job_busy"}})
+	rowOwn := typedOwner([]httpwire.OwnerCode{{Type: incompleteType, Code: "job_running"}})
 	rowOwn.Name = "row"
 	for name, tc := range map[string]struct {
 		codes    []errcode.Code
@@ -198,7 +206,7 @@ func TestTableOwners(t *testing.T) {
 			log: []string{"ERROR", "row=jobs.get", "error_type=*httpwire_test.incompleteError", "table_code=setup_incomplete"},
 		},
 		"the row's own owner wins": {
-			codes: []errcode.Code{"setup_incomplete"}, rowOwner: rowOwn, status: http.StatusConflict, code: "job_busy",
+			codes: []errcode.Code{"setup_incomplete"}, rowOwner: rowOwn, status: http.StatusConflict, code: "job_running",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

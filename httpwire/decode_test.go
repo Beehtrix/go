@@ -142,7 +142,7 @@ func decodeTable() *httpwire.Table {
 				Access: public,
 			},
 			{
-				Name: "items.list", Method: http.MethodGet, Path: "/items", Summary: "List items", Description: "Lists the items.",
+				Name: "items.all", Method: http.MethodGet, Path: "/items", Summary: "List items", Description: "Lists the items.",
 				Query: reflect.TypeFor[itemQuery](), Response: reflect.TypeFor[[]itemOut](), Access: public, Codes: keys,
 			},
 			{
@@ -187,7 +187,7 @@ func newDecodeAPI(t *testing.T, doc []byte, opts ...httpwire.Option) *decodeAPI 
 			d.file = true
 			w.Header().Set("Content-Type", "text/plain")
 		})),
-		httpwire.Bind("items.list", func(_ context.Context, c httpwire.Call[noP, itemQuery, noB, noH]) ([]itemOut, error) {
+		httpwire.Bind("items.all", func(_ context.Context, c httpwire.Call[noP, itemQuery, noB, noH]) ([]itemOut, error) {
 			d.query = &c.Query
 			return nil, nil
 		}),
@@ -548,12 +548,12 @@ func TestDecodeHandsARawRowItsCheckedBody(t *testing.T) {
 // a Raw row that reads its own body takes whatever type it is sent.
 func TestBodyMediaTypeRefusals(t *testing.T) {
 	post := func(api http.Handler, target, body, ct string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		r := gatedRequest(http.MethodPost, target, strings.NewReader(body))
 		if ct != "" {
 			r.Header.Set("Content-Type", ct)
 		}
 		rec := httptest.NewRecorder()
-		api.ServeHTTP(rec, r)
+		api.ServeHTTP(rec, gated(r))
 		return rec
 	}
 	for name, ct := range map[string]string{
@@ -781,7 +781,7 @@ func pathsAPI(t *testing.T) http.Handler {
 				Request: reflect.TypeFor[pathsBody](), MaxBody: 16 << 10, Access: public,
 			},
 			{
-				Name: "paths.list", Method: http.MethodGet, Path: "/paths", Summary: "List paths", Description: "Lists the paths.",
+				Name: "paths.all", Method: http.MethodGet, Path: "/paths", Summary: "List paths", Description: "Lists the paths.",
 				Query: reflect.TypeFor[pathsQuery](), Response: reflect.TypeFor[itemOut](), Access: public,
 			},
 			{
@@ -794,7 +794,7 @@ func pathsAPI(t *testing.T) http.Handler {
 		httpwire.Bind("paths.put", func(context.Context, httpwire.Call[noP, noQ, pathsBody, noH]) (httpwire.None, error) {
 			return httpwire.None{}, nil
 		}),
-		httpwire.Bind("paths.list", func(context.Context, httpwire.Call[noP, pathsQuery, noB, noH]) (itemOut, error) {
+		httpwire.Bind("paths.all", func(context.Context, httpwire.Call[noP, pathsQuery, noB, noH]) (itemOut, error) {
 			return itemOut{}, nil
 		}),
 		httpwire.Bind("paths.env", func(context.Context, httpwire.Call[noP, noQ, noB, pathsHeaders]) (itemOut, error) {

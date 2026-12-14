@@ -64,7 +64,7 @@ func TestCachePolicy(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := cacheAPI(t, cacheHandler(tc.set))
-			r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			r := gatedRequest(http.MethodGet, tc.path, nil)
 			r.Header.Set("Want", tc.want)
 			if tc.want == "304" {
 				r.Header.Set("If-None-Match", `"v1"`)
@@ -99,7 +99,7 @@ func TestJSONAndRefusalsAreNoStore(t *testing.T) {
 		status int
 	}{
 		"a JSON 200":       {request(http.MethodGet, "/api/jobs/abc", ""), http.StatusOK},
-		"a JSON 204":       {request(http.MethodPatch, "/api/settings", `{"name":"x"}`, "If-Match", fixtureIfMatch), http.StatusNoContent},
+		"a JSON 204":       {request(http.MethodPut, "/api/settings", `{"name":"x"}`, "If-Match", fixtureIfMatch), http.StatusNoContent},
 		"a replay":         {start(testKey("cache")), http.StatusAccepted},
 		"a 404":            {request(http.MethodGet, "/api/nope", ""), http.StatusNotFound},
 		"a 405":            {request(http.MethodDelete, "/api/jobs", ""), http.StatusMethodNotAllowed},

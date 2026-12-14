@@ -161,11 +161,7 @@
         ],
         "summary": "Start a job",
         "x-idempotency": {
-          "concurrent": "join",
-          "kept": "success_and_refusals",
-          "scope": "credential,operation",
-          "window_s": 600,
-          "result": "jobs.read"
+          "window_s": 600
         },
         "parameters": [
           {
@@ -220,9 +216,6 @@
         ],
         "summary": "Run a quick job",
         "x-idempotency": {
-          "concurrent": "join",
-          "kept": "success_and_refusals",
-          "scope": "credential,operation",
           "window_s": 600
         },
         "parameters": [
@@ -314,9 +307,6 @@
         ],
         "summary": "Retry a job",
         "x-idempotency": {
-          "concurrent": "join",
-          "kept": "success_and_refusals",
-          "scope": "credential,operation",
           "window_s": 600
         }
       }
@@ -373,9 +363,6 @@
         ],
         "summary": "Save the note",
         "x-idempotency": {
-          "concurrent": "join",
-          "kept": "success_and_refusals",
-          "scope": "credential,operation",
           "window_s": 600
         }
       }
@@ -465,11 +452,7 @@
         ],
         "summary": "Register a user",
         "x-idempotency": {
-          "concurrent": "join",
-          "kept": "success_and_refusals",
-          "scope": "credential,operation",
-          "window_s": 600,
-          "result": "users.read"
+          "window_s": 600
         },
         "parameters": [
           {

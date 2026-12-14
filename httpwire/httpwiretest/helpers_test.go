@@ -227,7 +227,7 @@ func newFixture(t testing.TB, personal bool) *fixture {
 		httpwire.WithCursorOwner(fixtureOwner),
 		httpwire.WithHold(func(*http.Request) (func(), *httpwire.Error) { return nil, nil }),
 		httpwire.WithFeed(fixtureFeed{}),
-		httpwire.WithIdempotency(httpwire.IdempotencyOptions{Store: f.store}), allowKeyed(),
+		httpwire.WithIdempotency(httpwire.IdempotencyOptions{Store: f.store}),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -284,7 +284,7 @@ func (f *fixture) table(personal bool) *httpwire.Table {
 	pmake := row("probe.make", http.MethodPost, "/probe", "Make a probe", public)
 	pmake.Status, pmake.Response = http.StatusCreated, reflect.TypeFor[probe]()
 	pmake.Successes = []httpwire.Success{{Status: http.StatusOK, Response: reflect.TypeFor[probe]()}}
-	pdrop := row("probe.drop", http.MethodDelete, "/probe", "Drop the probe", public)
+	pdrop := row("probe.delete", http.MethodDelete, "/probe", "Drop the probe", public)
 	pqueue := row("probe.queue", http.MethodPost, "/probe/queue", "Queue the probe", public)
 	pqueue.Status = http.StatusAccepted
 	pfile := row("probe.file", http.MethodGet, "/probe/file", "Read the probe file", public)
@@ -305,7 +305,7 @@ func (f *fixture) table(personal bool) *httpwire.Table {
 }
 
 // probeRows are the fixture's rows each test scripts, answered by f itself.
-var probeRows = []string{"probe.get", "probe.make", "probe.drop", "probe.queue", "probe.file", "probe.away", "probe.item", "probe.list"}
+var probeRows = []string{"probe.get", "probe.make", "probe.delete", "probe.queue", "probe.file", "probe.away", "probe.item", "probe.list"}
 
 // scripted binds each of rows of tb to a stub and makes h answer them.
 func scripted(tb *httpwire.Table, rows ...string) []httpwire.Binding {
@@ -513,7 +513,7 @@ func (fixtureFeed) Position(*http.Request, []string) string { return `store=1;ep
 // request builds a request, with a Principal header unless p is "".
 func request(t testing.TB, method, target, p string) *http.Request {
 	t.Helper()
-	r := httptest.NewRequestWithContext(t.Context(), method, target, nil)
+	r := httptest.NewRequestWithContext(httpserver.WithTestAuthority(t.Context(), "example.com"), method, target, nil)
 	if p != "" {
 		setPrincipal(r, p)
 	}

@@ -30,7 +30,7 @@ func overEach(t *testing.T, h http.Handler, fn func(t *testing.T, srv *httptest.
 	t.Helper()
 	for _, proto := range []string{"HTTP/1.1", "HTTP/2"} {
 		t.Run(proto, func(t *testing.T) {
-			srv := httptest.NewUnstartedServer(h)
+			srv := httptest.NewUnstartedServer(gateHandler(h))
 			srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 			if proto == "HTTP/2" {
 				srv.EnableHTTP2 = true
@@ -453,7 +453,7 @@ func TestARawRowRefusesHTTP10(t *testing.T) {
 					return tc.p(w, r)
 				})
 			}
-			srv := httptest.NewServer(c.mustBuild(t))
+			srv := httptest.NewServer(gateHandler(c.mustBuild(t)))
 			t.Cleanup(srv.Close)
 			f := http10(t, srv, tc.method, tc.path, tc.header...)
 			if f.status != tc.status {
@@ -686,7 +686,7 @@ func TestOnlyTheBinderAnswersItsCodes(t *testing.T) {
 // the cursor is the binder's alone.
 func TestAListHandlerNeverAnswersCursorInvalid(t *testing.T) {
 	c := newCase(t)
-	c.binds["jobs.list"] = httpwire.Bind("jobs.list", func(context.Context, httpwire.Call[noP, jobQuery, noB, noH]) ([]job, error) {
+	c.binds["jobs.all"] = httpwire.Bind("jobs.all", func(context.Context, httpwire.Call[noP, jobQuery, noB, noH]) ([]job, error) {
 		return nil, &httpwire.Error{Code: "cursor_invalid", Message: "gone"}
 	})
 	rec := answer(c.mustBuild(t), request(http.MethodGet, "/api/jobs", ""))

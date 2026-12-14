@@ -23,6 +23,7 @@ type keyedRun struct {
 	r    *http.Request
 	d    *decoded
 	call IdempotencyCall
+	cred [32]byte // credentialSum of the admitted principal
 	kept atomic.Bool
 	// tooLarge latches KeepAnswer's ErrAnswerTooLarge, so the run settles
 	// as internal_not_run whatever its handler returns.
@@ -88,8 +89,8 @@ func (b *answerBuffer) Write(p []byte) (int, error) {
 // Flush sends nothing: the answer leaves only after settlement.
 func (*answerBuffer) Flush() {}
 
-// answer is what b holds as a kept answer, with its fingerprint, Expires
-// and run id; ok is false for a failed capture.
+// answer is what b holds as a kept answer, with its fingerprint, Expires,
+// run id and credential digest; ok is false for a failed capture.
 func (b *answerBuffer) answer() (ans KeptAnswer, ok bool) {
 	if b.failed {
 		return KeptAnswer{}, false
@@ -99,6 +100,7 @@ func (b *answerBuffer) answer() (ans KeptAnswer, ok bool) {
 		Status: cmpStatus(b.status), ContentType: h.Get("Content-Type"), ETag: h.Get("ETag"), Location: h.Get("Location"),
 		Body:        bytes.Clone(b.body.Bytes()),
 		Fingerprint: b.run.call.Fingerprint, Expires: b.run.call.Expires, RunID: httpserver.RequestIDFromContext(b.run.r.Context()),
+		Credential: b.run.cred,
 	}
 	if ans.Status < http.StatusBadRequest {
 		return ans, true
@@ -116,20 +118,21 @@ func (b *answerBuffer) answer() (ans KeptAnswer, ok bool) {
 }
 
 // keepable is the kept rule: a success, the typed stage's refusal, and a
-// refusal whose code is in the row's union and is not a library code but
-// stale_version. Any other library code a handler returns is never kept,
-// so its run settles as an unknown outcome.
-func keepable(ep *Endpoint, ans *KeptAnswer, typed bool) bool {
+// refusal whose code is in the row's union and is neither a library code
+// but handlerLibraryCodes nor one c flags PreLookup, a guard's code included,
+// since the run was entered. Any other code a handler returns is never
+// kept, so its run settles as an unknown outcome.
+func keepable(c *Catalog, ep *Endpoint, ans *KeptAnswer, typed bool) bool {
 	if ans.Status < http.StatusBadRequest || typed {
 		return true
 	}
-	return slices.Contains(ep.Errors, ans.Code) && !isLibraryCode(ans.Code)
+	return slices.Contains(ep.Errors, ans.Code) && !isLibraryCode(ans.Code) && !c.PreLookup(ans.Code)
 }
 
 // handlerLibraryCodes are the library codes a handler decides itself and
-// that are kept: an IfMatch row's handler finds the tag stale before any
-// effect.
-var handlerLibraryCodes = []errcode.Code{codeStale}
+// that are kept: an IfMatch row's handler finds the tag stale, and a
+// handler finds an earlier act unresolved, before any effect.
+var handlerLibraryCodes = []errcode.Code{CodeStaleVersion, CodeActionUnresolved}
 
 var serverCodes = httpserver.CodeSpecs()
 
@@ -179,7 +182,7 @@ func KeepAnswer(ctx context.Context, resp any, err error) (ans KeptAnswer, kept 
 		kr.tooLarge.Store(true)
 		return KeptAnswer{}, false, fmt.Errorf("httpwire: row %q: %w", kr.ep.Name, ErrAnswerTooLarge)
 	}
-	if ans, ok = b.answer(); !ok || !keepable(kr.ep, &ans, false) {
+	if ans, ok = b.answer(); !ok || !keepable(kr.a.table.Catalog, kr.ep, &ans, false) {
 		return KeptAnswer{}, false, nil
 	}
 	return ans, true, nil

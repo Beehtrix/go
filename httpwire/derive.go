@@ -32,12 +32,11 @@ const (
 // The codes the union adds for a row's features.
 var (
 	keyedUnion = []errcode.Code{
-		codeKeyInvalid, codeKeyRequired, codeKeyReused, codeInFlight,
-		codeStoreFull, codeRecordExpired, codeRecordStale,
-		codeOtherSlot, codeStoreDown, codeOutcome,
+		CodeIdempotencyKeyInvalid, CodeIdempotencyKeyRequired, CodeIdempotencyKeyReused, CodeIdempotencyInFlight,
+		CodeIdempotencyStoreFull, CodeIdempotencyCredentialChanged, CodeStoreUnavailable, CodeOutcomeUnknown,
 	}
-	ifMatchUnion  = []errcode.Code{codeIfMatchReq, codeIfMatchBad, codeStale}
-	everyRowUnion = []errcode.Code{"host_not_allowed", codeInternal, codeNotRun, codeNotFound, codeMethod}
+	ifMatchUnion  = []errcode.Code{CodeIfMatchRequired, CodeIfMatchInvalid, CodeStaleVersion}
+	everyRowUnion = []errcode.Code{CodeHostNotAllowed, CodeInternalError, CodeInternalNotRun, CodeNotFound, CodeMethodNotAllowed}
 )
 
 // Derive runs every table check that needs no binding and returns a copy of
@@ -74,9 +73,9 @@ func derive(t *Table, guardCodes func(Access) []errcode.Code) (*Table, []error) 
 	c.offered = c.schemes()
 	c.feed()
 	refs := c.rows()
-	names := c.names(refs)
+	c.names(refs)
 	for _, ep := range refs {
-		c.row(ep, names)
+		c.row(ep)
 	}
 	c.areas(refs)
 	c.patterns(refs)
@@ -147,33 +146,35 @@ func unionOf(t *Table, ep *Endpoint, guardCodes func(Access) []errcode.Code) []e
 	u := &codeSet{seen: map[errcode.Code]bool{}}
 	u.add(ownCodes(ep)...)
 	write := isWrite(ep.Method)
-	u.addIf(ep.Request != nil, codeMediaType, codeBadBody, codeBodyTooLarge, codeInvalidBody)
-	u.addIf(ep.Params != nil, codeInvalidPath)
-	u.addIf(len(ep.RequestTypes) > 0, codeMediaType, codeBadBody, codeBodyTooLarge, codeUploadOverCap)
-	u.addIf(ep.Kind == Raw, codeHTTP11)
-	u.addIf(ep.Query != nil, codeBadQuery)
-	u.addIf(ep.Headers != nil, codeBadHeader)
+	u.addIf(ep.Request != nil, CodeUnsupportedMediaType, CodeBadBody, CodeBodyTooLarge, CodeInvalidBody)
+	u.addIf(ep.Params != nil, CodeInvalidPath)
+	u.addIf(len(ep.RequestTypes) > 0, CodeUnsupportedMediaType, CodeBadBody, CodeBodyTooLarge, CodeUploadOverCap)
+	u.addIf(ep.Kind == Raw, CodeHTTP11Required)
+	u.addIf(ep.Query != nil, CodeBadQuery)
+	u.addIf(ep.Headers != nil, CodeBadHeader)
 	u.addIf(ep.IfMatch, ifMatchUnion...)
-	u.addIf(ep.List, codeCursor, codeKeyless)
+	u.addIf(ep.List, CodeCursorInvalid, CodeSealingKeyUnavailable)
 	u.addIf(ep.Keyed, keyedUnion...)
-	u.addIf(!ep.Keyed, codeKeyUnsupported)
-	u.addIf(write, codeWire)
-	u.addIf(write && mountsCrossOrigin(t), codeCrossOrigin)
+	u.addIf(!ep.Keyed, CodeIdempotencyKeyUnsupported)
+	u.addIf(write, CodeWireMismatch)
+	u.addIf(write && gateChecksWrites(t), CodeCrossOriginRefused)
 	if len(ep.PersonActions) > 0 {
-		u.add(codePerson)
+		u.add(CodePersonRequired)
 		if guardCodes != nil {
-			u.add(guardCodes(Access{Class: Session, RecentAuth: true})...)
+			// PersonGuard.Person may ask either form.
+			u.add(guardCodes(Access{Class: Session, RecentAuth: RecentStepUp})...)
+			u.add(guardCodes(Access{Class: Session, RecentAuth: RecentFullSignIn})...)
 		}
 	}
-	u.addIf(admitsKey(ep.Access.Class), "rate_limited")
-	u.addIf(ep.Held, codeHeld)
-	u.addIf(t.ClientHeader != "", codeUpgrade)
+	u.addIf(admitsKey(ep.Access.Class), CodeRateLimited)
+	u.addIf(ep.Held, CodeHeldLimit)
+	u.addIf(t.ClientHeader != "", CodeUpgradeRequired)
 	if guardCodes != nil {
 		u.add(guardCodes(cloneAccess(ep.Access))...)
 	}
 	u.add(everyRowUnion...)
 	// A Public row reads no account, so it never answers account_mismatch.
-	u.addIf(ep.Access.Class != Public, codeAccountMismatch)
+	u.addIf(ep.Access.Class != Public, CodeAccountMismatch)
 	return u.list
 }
 
@@ -380,8 +381,8 @@ func (c *tableChecker) rows() []*Endpoint {
 	return refs
 }
 
-// names checks each name once and answers every row by name.
-func (c *tableChecker) names(refs []*Endpoint) map[string]*Endpoint {
+// names checks each row's name and that no two rows share one.
+func (c *tableChecker) names(refs []*Endpoint) {
 	byName := map[string]*Endpoint{}
 	for _, ep := range refs {
 		name := ep.Name
@@ -396,10 +397,9 @@ func (c *tableChecker) names(refs []*Endpoint) map[string]*Endpoint {
 			byName[name] = ep
 		}
 	}
-	return byName
 }
 
-func (c *tableChecker) row(ep *Endpoint, names map[string]*Endpoint) {
+func (c *tableChecker) row(ep *Endpoint) {
 	at := rowAt(ep)
 	c.shape(ep, at)
 	c.textParts(ep, at)
@@ -409,7 +409,7 @@ func (c *tableChecker) row(ep *Endpoint, names map[string]*Endpoint) {
 		c.fail("%s: %s", at, p)
 	}
 	c.rowSchemes(ep.Access, at)
-	c.keyed(ep, at, names)
+	c.keyed(ep, at)
 	if ep.Held && ep.Kind != JSON {
 		c.fail("%s: a Held row is a JSON row", at)
 	}
@@ -421,14 +421,68 @@ func (c *tableChecker) row(ep *Endpoint, names map[string]*Endpoint) {
 	}
 	c.rowOwners(ep, at)
 	ep.Errors = unionOf(c.t, ep, c.guard)
+	c.verb(ep, at)
 	c.refusalCodes(ep, at)
 	c.codes(ep, at)
 	c.reasons(ep, at)
 }
 
+// reservedVerbs ties each reserved verb to its row shape (app-api-layer.md
+// 1.1); fits reads the row after its union is derived.
+var reservedVerbs = map[string]struct {
+	fits  func(*Endpoint, *Catalog) bool
+	shape string
+}{
+	"list": {func(ep *Endpoint, _ *Catalog) bool { return ep.Method == http.MethodGet && ep.List }, "a GET row with List set"},
+	"get": {func(ep *Endpoint, _ *Catalog) bool {
+		return ep.Method == http.MethodGet && !ep.List && (ep.Kind == JSON || ep.Kind == Raw)
+	}, "a JSON or Raw GET row that is not a List"},
+	verbCreate: {func(ep *Endpoint, _ *Catalog) bool {
+		return ep.Method == http.MethodPost && ep.Kind == JSON && primaryStatus(ep) == http.StatusCreated && len(ep.Successes) == 0
+	}, "a JSON POST row whose one success is 201 with a Location"},
+	"save":   {func(ep *Endpoint, _ *Catalog) bool { return ep.Method == http.MethodPut && ep.IfMatch }, "a PUT row under If-Match"},
+	"delete": {func(ep *Endpoint, _ *Catalog) bool { return ep.Method == http.MethodDelete }, "a DELETE row"},
+	"start": {func(ep *Endpoint, cat *Catalog) bool {
+		if cat == nil {
+			return true
+		}
+		spec, ok := cat.Lookup(codeJobRunning)
+		return ep.Method == http.MethodPost && primaryStatus(ep) == http.StatusAccepted &&
+			slices.Contains(ep.Errors, codeJobRunning) && ok && spec.Status == http.StatusConflict
+	}, "a POST row answering 202, with 409 job_running in its union"},
+	"cancel": {func(ep *Endpoint, _ *Catalog) bool { return ep.Method == http.MethodPost }, "a POST row"},
+	"stream": {func(ep *Endpoint, _ *Catalog) bool { return ep.Method == http.MethodGet && ep.Kind == Stream }, "a GET row of kind Stream"},
+}
+
+// codeJobRunning is the app's code a start row answers while its job runs.
+const codeJobRunning errcode.Code = "job_running"
+
+// verbCreate is the verb whose row answers 201 with a Location.
+const verbCreate = "create"
+
+// verbOf is a row name's last segment.
+func verbOf(name string) string { return name[strings.LastIndexByte(name, '.')+1:] }
+
+// verb holds a reserved verb to its shape and any other verb, a custom
+// method (AIP-136), to a GET or a POST. No shape takes PATCH, so
+// isRowMethod refuses it.
+func (c *tableChecker) verb(ep *Endpoint, at string) {
+	if !isRowName(ep.Name) {
+		return
+	}
+	verb := verbOf(ep.Name)
+	r, reserved := reservedVerbs[verb]
+	switch {
+	case reserved && !r.fits(ep, c.t.Catalog):
+		c.fail("%s: verb %q is reserved for %s", at, verb, r.shape)
+	case !reserved && (ep.Method == http.MethodPut || ep.Method == http.MethodDelete):
+		c.fail("%s: verb %q is a custom method, a GET or a POST row, never %s", at, verb, ep.Method)
+	}
+}
+
 func (c *tableChecker) shape(ep *Endpoint, at string) {
 	if !isRowMethod(ep.Method) {
-		c.fail("%s: method %q is not GET, POST, PUT, PATCH or DELETE", at, ep.Method)
+		c.fail("%s: method %q is not GET, POST, PUT or DELETE", at, ep.Method)
 	}
 	wildcards, err := pathWildcards(ep.Path)
 	c.wellKnown(ep, at)
@@ -776,8 +830,11 @@ func accessProblems(a Access) []string {
 	if s := scopeProblem(a); s != "" {
 		p = append(p, s)
 	}
+	if a.RecentAuth > RecentFullSignIn {
+		p = append(p, fmt.Sprintf("RecentAuth %d is not RecentStepUp or RecentFullSignIn", a.RecentAuth))
+	}
 	if a.Class == Public {
-		for flag, set := range map[string]bool{"Passive": a.Passive, "RecentAuth": a.RecentAuth} {
+		for flag, set := range map[string]bool{"Passive": a.Passive, "RecentAuth": a.RecentAuth != 0} {
 			if set {
 				p = append(p, flag+" is refused on a Public row")
 			}
@@ -804,7 +861,7 @@ func scopeProblem(a Access) string {
 	return ""
 }
 
-func (c *tableChecker) keyed(ep *Endpoint, at string, names map[string]*Endpoint) {
+func (c *tableChecker) keyed(ep *Endpoint, at string) {
 	if p := keyedProblem(ep); p != "" {
 		c.fail("%s: a Keyed row is not %s", at, p)
 	} else if ep.Keyed {
@@ -812,9 +869,6 @@ func (c *tableChecker) keyed(ep *Endpoint, at string, names map[string]*Endpoint
 	}
 	if ep.Window != 0 && (!ep.Keyed || ep.Window < minWindow || ep.Window > maxWindow) {
 		c.fail("%s: Window %v is set only on a Keyed row, from 1 minute to 7 days", at, ep.Window)
-	}
-	if r := names[ep.Result]; ep.Result != "" && (!ep.Keyed || r == nil || r.Method != http.MethodGet) {
-		c.fail("%s: Result %q is set only on a Keyed row and names a GET row", at, ep.Result)
 	}
 }
 
@@ -923,6 +977,9 @@ func (c *tableChecker) personActions(ep *Endpoint, at string) {
 	}
 	if len(ep.PersonActions) > 0 && ep.Method == http.MethodGet {
 		c.fail("%s: a GET row lists no PersonActions, since a read decides no person-only action", at)
+	}
+	if len(ep.PersonActions) > 0 && ep.Keyed && !ep.Access.PersonOnly {
+		c.fail("%s: a Keyed row lists PersonActions only when PersonOnly, since a kept answer must not depend on a decision taken inside the run", at)
 	}
 	seen := map[string]bool{}
 	for _, a := range ep.PersonActions {
@@ -1111,7 +1168,7 @@ func (c *tableChecker) codes(ep *Endpoint, at string) {
 		}
 	}
 	for _, code := range ownCodes(ep) {
-		if code == codeInvalidPath {
+		if code == CodeInvalidPath {
 			c.fail("%s: the row's own code %q is the binder's typed-stage refusal, which a handler never answers", at, code)
 		}
 	}
@@ -1235,7 +1292,7 @@ func pattern(prefix string, ep *Endpoint) string { return ep.Method + " " + full
 
 func isRowMethod(m string) bool {
 	switch m {
-	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete:
 		return true
 	}
 	return false

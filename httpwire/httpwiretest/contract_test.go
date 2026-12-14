@@ -30,7 +30,7 @@ func passingCases(t testing.TB) []httpwiretest.Case {
 		{Row: "probe.get", Request: request(t, http.MethodHead, "/api/probe?missing", "")},
 		{Row: "probe.make", Request: post},
 		{Row: "probe.make", Request: request(t, http.MethodPost, "/api/probe?again", "")},
-		{Row: "probe.drop", Request: request(t, http.MethodDelete, "/api/probe", "")},
+		{Row: "probe.delete", Request: request(t, http.MethodDelete, "/api/probe", "")},
 		{Row: "probe.queue", Request: request(t, http.MethodPost, "/api/probe/queue", "")},
 		{Row: "probe.file", Request: request(t, http.MethodGet, "/api/probe/file", "")},
 		{Row: "probe.away", Request: request(t, http.MethodGet, "/api/probe/away", "")},
@@ -104,7 +104,7 @@ func TestContractFailsAnAnswerOutsideItsShapes(t *testing.T) {
 			s: script{body: "a,b\n", header: map[string]string{"Content-Type": "text/plain"}}, want: []string{"Content-Type", "text/csv"},
 		},
 		"a body on a bodiless status": {
-			key: "DELETE /api/probe", row: "probe.drop", check: "/api/probe",
+			key: "DELETE /api/probe", row: "probe.delete", check: "/api/probe",
 			s: script{status: http.StatusNoContent, body: "x", noJSONC: true}, want: []string{"body"},
 		},
 		"a body on a bodiless 202": {
@@ -177,7 +177,8 @@ func TestContractFailsACaseItCannotCheck(t *testing.T) {
 			httpwiretest.Case{Row: "probe.item", Request: request(t, http.MethodGet, "/api/probe/file", "")},
 			[]string{`row "probe.item"`, "does not reach"},
 		},
-		"no request": {httpwiretest.Case{Row: "probe.get"}, []string{`row "probe.get"`, "no Request"}},
+		"no request":             {httpwiretest.Case{Row: "probe.get"}, []string{`row "probe.get"`, "no Request"}},
+		"a write no gate passed": {ungated(t, runJob(t, `"_____________________k2"`)), []string{`row "jobs.run"`, "WithTestAuthority"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -216,6 +217,12 @@ func keyedCase(t testing.TB, row, target, body, key, id string) httpwiretest.Cas
 
 func runJob(t testing.TB, key string) httpwiretest.Case {
 	return keyedCase(t, "jobs.run", "/api/jobs/run", `{"kind":"a"}`, key, "")
+}
+
+// ungated is c with its request's gate authority dropped.
+func ungated(t testing.TB, c httpwiretest.Case) httpwiretest.Case {
+	c.Request = c.Request.WithContext(t.Context())
+	return c
 }
 
 // A replayed refusal is the first run's body, so its request_id names the

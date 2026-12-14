@@ -12,11 +12,13 @@ import (
 type Guard interface {
 	// Admit decides one request on one row, before any decoding. r is a
 	// bodiless copy and a a copy of the row's Access; holds is true on a
-	// Held or Stream row, whose admission context should end with the
-	// credential.
+	// Held or Stream row, which runs only under a non-nil admission
+	// context that ends with the credential.
 	Admit(r *http.Request, row string, a Access, holds bool) Admission
 	// Codes are the refusal codes Admit may answer for a row with this
-	// Access; each must be PreLookup in the catalog.
+	// Access; each must be PreLookup in the catalog, and neither
+	// internal_error nor one of httpwire's own but person_required and
+	// accounts_unavailable.
 	Codes(a Access) []errcode.Code
 }
 
@@ -122,7 +124,8 @@ type Admission struct {
 }
 
 // Admitted admits p by the table Scheme named scheme ("" on a Public row);
-// the row runs under ctx, nil keeping the request's. A non-nil ctx must
+// the row runs under ctx, nil keeping the request's, except that a Held or
+// Stream row given nil answers internal_not_run, logged. A non-nil ctx must
 // derive from the request's context, which carries the row's request id
 // and answer state. A row runs only on a principal of its class, by a
 // scheme its Access names.
@@ -134,7 +137,7 @@ func Admitted(ctx context.Context, p Principal, scheme string) Admission {
 // be in the guard's Codes for the row, and a 401 needs a challenge. It
 // panics on a nil e or accounts_unavailable, which only Unknown answers.
 func Refuse(p Principal, e *Error, challenge string) Admission {
-	if e == nil || e.Code == codeAccounts {
+	if e == nil || e.Code == CodeAccountsUnavailable {
 		panic("httpwire: Refuse needs an *Error other than accounts_unavailable")
 	}
 	refusal := *e
@@ -144,7 +147,7 @@ func Refuse(p Principal, e *Error, challenge string) Admission {
 // Unknown answers accounts_unavailable, with the catalog's Retry-After and
 // no Account-Hint: the principal could not be looked up.
 func Unknown() Admission {
-	return Admission{refusal: &Error{Code: codeAccounts, Message: "the account store is unavailable"}, unknown: true}
+	return Admission{refusal: &Error{Code: CodeAccountsUnavailable, Message: "the account store is unavailable"}, unknown: true}
 }
 
 // PrincipalOf answers the principal the request ctx belongs to runs as:
