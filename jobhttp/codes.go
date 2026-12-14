@@ -3,7 +3,6 @@ package jobhttp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"reflect"
 	"time"
@@ -134,13 +133,30 @@ var errUnnamed = errors.New("jobhttp: an error no code of the row names")
 // storeRefusal answers a failed Records call as ErrStoreUnavailable, which
 // owner answers store_unavailable once no sentinel the error carries
 // answers a code of the row: every other error of the store is a fault of
-// it. A context error stays as it is, the request's own ending.
+// it. An exact context error stays as it is, the request's own ending; a
+// decorated one keeps only its class. The answer never renders the store's
+// text, which can name its file.
 func storeRefusal(err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case err == context.Canceled, err == context.DeadlineExceeded: // the bare sentinel only; a decorated one is boxed below
 		return err
+	case errors.Is(err, context.Canceled):
+		return storeError{class: context.Canceled, err: err}
+	case errors.Is(err, context.DeadlineExceeded):
+		return storeError{class: context.DeadlineExceeded, err: err}
 	}
-	return fmt.Errorf("%w: %w", scheduler.ErrStoreUnavailable, err)
+	return storeError{class: scheduler.ErrStoreUnavailable, err: err}
 }
+
+// storeError carries a store's error to owner's entries by errors.Is under
+// its class, and renders only the class. It has no Unwrap or As, so
+// errors.As never hands the store's error, whose text can name its file,
+// back out.
+type storeError struct{ class, err error }
+
+func (e storeError) Error() string { return e.class.Error() }
+
+func (e storeError) Is(target error) bool { return target == e.class || errors.Is(e.err, target) }
 
 // running is a start's refusal when the scheduler answered it with another
 // job: one queued or running in its scope, or a proposing kind's job
@@ -150,8 +166,9 @@ func running() *httpwire.Error {
 }
 
 // startFuncError carries a StartFunc's error to owner's entries by
-// errors.Is and errors.As, but never as an *httpwire.Error: the app's text
-// can hold the body's operands.
+// errors.Is, and by errors.As to the *scheduler.RecentError a start row
+// answers only: the app's text can hold the body's operands, so no other
+// error it wraps, an *httpwire.Error included, is handed back out.
 type startFuncError struct{ err error }
 
 func (startFuncError) Error() string { return "jobhttp: the StartFunc failed" }
@@ -159,8 +176,6 @@ func (startFuncError) Error() string { return "jobhttp: the StartFunc failed" }
 func (e startFuncError) Is(target error) bool { return errors.Is(e.err, target) }
 
 func (e startFuncError) As(target any) bool {
-	if _, ok := target.(**httpwire.Error); ok {
-		return false
-	}
-	return errors.As(e.err, target)
+	t, ok := target.(**scheduler.RecentError)
+	return ok && errors.As(e.err, t)
 }
